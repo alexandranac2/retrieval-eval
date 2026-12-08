@@ -29,8 +29,12 @@ that harness pulled out of the project so it can be pointed at any retriever.
 ## Install
 
 ```bash
-pip install -e .            # from a checkout
+pip install alexandranac-retrieval-eval   # from PyPI
+pip install -e .                         # from a checkout
 ```
+
+The command is still `retrieval-eval` and the import is still
+`import retrieval_eval`.
 
 ## Labeled cases
 

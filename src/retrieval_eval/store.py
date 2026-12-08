@@ -7,10 +7,20 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from pathlib import Path
 from typing import Any
+
+
+# A run id becomes a file name, so it may only hold safe characters: an
+# imported run file must not be able to write outside runs/ ("../../x").
+RUN_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def valid_run_id(run_id: Any) -> bool:
+    return isinstance(run_id, str) and RUN_ID.fullmatch(run_id) is not None
 
 
 class Workspace:
@@ -40,6 +50,14 @@ class Workspace:
         self.save_state(st)
 
     # --- runs --------------------------------------------------------------
+    def _run_path(self, run_id: Any) -> Path:
+        if not valid_run_id(run_id):
+            raise ValueError("invalid run id: use 1-64 letters, digits, '-' or '_'")
+        path = (self.runs_dir / f"{run_id}.json").resolve()
+        if path.parent != self.runs_dir.resolve():
+            raise ValueError("invalid run id")
+        return path
+
     def add_run(self, label: str, targets: list[dict[str, str]], ks: list[int], reports: list[dict]) -> dict[str, Any]:
         run = {
             "id": time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4],
@@ -49,21 +67,25 @@ class Workspace:
             "targets": targets,
             "reports": reports,
         }
-        (self.runs_dir / f"{run['id']}.json").write_text(json.dumps(run, indent=2), encoding="utf-8")
+        self._run_path(run["id"]).write_text(json.dumps(run, indent=2), encoding="utf-8")
         return run
 
     def import_run(self, run: dict[str, Any]) -> dict[str, Any]:
         if "id" not in run or not isinstance(run.get("reports"), list):
             raise ValueError("not a run file: needs 'id' and 'reports'")
-        (self.runs_dir / f"{run['id']}.json").write_text(json.dumps(run, indent=2), encoding="utf-8")
+        self._run_path(run["id"]).write_text(json.dumps(run, indent=2), encoding="utf-8")
         return run
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
-        path = self.runs_dir / f"{Path(run_id).name}.json"
+        if not valid_run_id(run_id):
+            return None
+        path = self._run_path(run_id)
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
     def delete_run(self, run_id: str) -> bool:
-        path = self.runs_dir / f"{Path(run_id).name}.json"
+        if not valid_run_id(run_id):
+            return False
+        path = self._run_path(run_id)
         if not path.exists():
             return False
         path.unlink()

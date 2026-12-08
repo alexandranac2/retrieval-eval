@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "retrieval-eval"
+name = "alexandranac-retrieval-eval"
 version = "0.1.0"
 description = "Small, honest retrieval evaluation: recall@k, MRR, nDCG, latency, ablations and a regression gate for RAG systems."
 readme = "README.md"
@@ -12,6 +12,9 @@ license = { text = "MIT" }
 authors = [{ name = "Alexandra Nac" }]
 dependencies = []
 keywords = ["rag", "retrieval", "evaluation", "information-retrieval", "llm"]
+
+[project.urls]
+Repository = "https://github.com/alexandranac2/retrieval-eval"
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]

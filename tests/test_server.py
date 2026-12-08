@@ -9,6 +9,8 @@ import pytest
 from retrieval_eval.server import App, make_handler, static_report_html
 from retrieval_eval.store import Workspace
 
+SESSION = {"token": ""}
+
 # Module-level retrievers so they're importable as "test_server:perfect".
 ANSWERS = {"alpha": 1, "beta": 2}
 
@@ -33,14 +35,17 @@ def server(tmp_path, monkeypatch):
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    SESSION["token"] = app.token
     yield base, app
     httpd.shutdown()
 
 
-def call(base, method, path, body=None, host=None):
+def call(base, method, path, body=None, host=None, token=True, ctype="application/json"):
     req = urllib.request.Request(base + path, method=method, data=json.dumps(body).encode() if body is not None else None)
+    if token:
+        req.add_header("X-Retrieval-Eval-Token", SESSION["token"] if token is True else token)
     if body is not None:
-        req.add_header("Content-Type", "application/json")
+        req.add_header("Content-Type", ctype)
     if host:
         req.add_header("Host", host)
     try:
@@ -105,3 +110,35 @@ def test_static_report_escapes_script_close():
     run = {"id": "r", "reports": [], "label": "</script><b>x"}
     html = static_report_html(run)
     assert "</script><b>x" not in html
+
+
+def test_ui_page_carries_the_session_token(server):
+    base, app = server
+    status, html = call(base, "GET", "/", token=False)
+    assert status == 200 and f'window.__TOKEN__ = "{app.token}"' in html
+
+
+def test_api_rejects_calls_without_the_token(server, tmp_path):
+    """A page on another site can send a "simple" POST (no custom headers) to
+    127.0.0.1. Without the token it must not be able to run a Python target."""
+    base, app = server
+    forged = {"targets": [{"name": "x", "spec": "test_server:perfect"}]}
+    for token in (False, "wrong-token"):
+        status, err = call(base, "POST", "/api/run", forged, token=token, ctype="text/plain")
+        assert status == 403 and "token" in err["error"]
+        assert call(base, "GET", "/api/state", token=token)[0] == 403
+        assert call(base, "POST", "/api/import", {"id": "r1", "reports": []}, token=token)[0] == 403
+    assert app.ws.list_runs() == []
+    # The exported static report must never contain the live token.
+    assert app.token not in static_report_html({"id": "r", "reports": []})
+
+
+def test_import_rejects_run_ids_that_escape_the_workspace(server, tmp_path):
+    base, app = server
+    for bad in ("../../escaped", "../x", "/tmp/x", "a/b", "", "x" * 65, 7):
+        status, err = call(base, "POST", "/api/import", {"id": bad, "reports": []})
+        assert status == 400 and "invalid run id" in err["error"], bad
+    assert not list(tmp_path.rglob("escaped.json"))
+    status, run = call(base, "POST", "/api/import", {"id": "20260101-120000-ab12", "reports": []})
+    assert status == 200 and app.ws.get_run("20260101-120000-ab12") is not None
+    assert app.ws.get_run("../state") is None and app.ws.delete_run("../state") is False

@@ -1,13 +1,22 @@
 """Local web UI: `retrieval-eval ui cases.jsonl`.
 
-Standard library only. Binds to 127.0.0.1 and rejects requests whose Host
-header isn't local, because targets can be Python import specs and a page on
-another site must not be able to trigger runs (DNS rebinding).
+Standard library only. Targets can be Python import specs, so a page on
+another site must never be able to drive this server. Two locks:
+
+- Binds to 127.0.0.1 and rejects requests whose Host header isn't local
+  (DNS rebinding).
+- Every /api/ call must carry a random per-session token in the
+  X-Retrieval-Eval-Token header. Only the UI page this server serves knows it;
+  another site can't read that page, and a custom header can't be sent
+  cross-origin without a CORS preflight, which this server never answers
+  (cross-site request forgery).
 """
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
+import secrets
 import threading
 import traceback
 import webbrowser
@@ -23,10 +32,16 @@ from .store import Workspace
 from .targets import resolve
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+TOKEN_HEADER = "X-Retrieval-Eval-Token"
 
 
 def ui_html() -> str:
     return resources.files("retrieval_eval").joinpath("ui/index.html").read_text(encoding="utf-8")
+
+
+def live_ui_html(token: str) -> str:
+    """The UI as served by the running server, with this session's API token."""
+    return ui_html().replace("<!--STATIC_RUN-->", f"<script>window.__TOKEN__ = {json.dumps(token)};</script>")
 
 
 def static_report_html(run: dict[str, Any], cases_path: str = "") -> str:
@@ -40,6 +55,7 @@ class App:
         self.cases_path = Path(cases_path)
         self.ws = workspace
         self.default_ks = default_ks
+        self.token = secrets.token_urlsafe(32)
         self.run_lock = threading.Lock()
         # One long-lived event loop for every run. Async retrievers often cache
         # clients (DB pools, HTTP sessions) bound to the loop that created them;
@@ -111,6 +127,10 @@ def make_handler(app: App):
             host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
             return host in LOCAL_HOSTS
 
+        def _authorized(self) -> bool:
+            sent = self.headers.get(TOKEN_HEADER) or ""
+            return hmac.compare_digest(sent.encode(), app.token.encode())
+
         def _send(self, status: int, body: bytes, ctype: str) -> None:
             self.send_response(status)
             self.send_header("Content-Type", ctype)
@@ -133,9 +153,11 @@ def make_handler(app: App):
             if not self._local():
                 return self._error("only local requests are accepted", HTTPStatus.FORBIDDEN)
             path = urlparse(self.path).path.rstrip("/") or "/"
+            if path.startswith("/api/") and not self._authorized():
+                return self._error("missing or wrong session token: reload the page", HTTPStatus.FORBIDDEN)
             try:
                 if method == "GET" and path == "/":
-                    return self._send(200, ui_html().encode(), "text/html; charset=utf-8")
+                    return self._send(200, live_ui_html(app.token).encode(), "text/html; charset=utf-8")
                 if method == "GET" and path == "/api/state":
                     return self._json(app.state())
                 if method == "PUT" and path == "/api/cases":
